@@ -1,0 +1,595 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tris Multiplayer in Tempo Reale</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Roboto:wght@400;700&display=swap');
+        
+        body {
+            font-family: 'Roboto', sans-serif;
+            background-color: #1f2937; /* Grigio scuro di Tailwind (slate-800) */
+        }
+        .game-container {
+            max-width: 600px;
+            min-height: 80vh;
+            background-color: #374151; /* Grigio più chiaro (slate-700) */
+            border-radius: 1rem;
+            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.5);
+        }
+        .board-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            grid-template-rows: repeat(3, 1fr);
+            width: 90%;
+            max-width: 400px;
+            height: 400px;
+            margin: 0 auto;
+            gap: 5px;
+            background-color: #1f2937;
+            border-radius: 0.5rem;
+            padding: 5px;
+        }
+        .cell {
+            background-color: #4b5563; /* Grigio medio */
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-size: 4rem;
+            color: white;
+            cursor: pointer;
+            transition: background-color 0.2s, transform 0.1s;
+            border-radius: 8px;
+            user-select: none;
+        }
+        .cell:hover:not(.occupied) {
+            background-color: #6b7280; /* Grigio più chiaro al hover */
+        }
+        .cell-win {
+            background-color: #10b981 !important; /* Verde per la vittoria */
+            transform: scale(1.05);
+        }
+        .player-turn {
+            border: 3px solid #f97316; /* Arancione per il turno attivo */
+            padding: 8px;
+            border-radius: 8px;
+            background-color: #374151;
+        }
+        .btn-primary {
+            background-color: #3b82f6; /* Blu */
+            transition: background-color 0.1s;
+        }
+        .btn-primary:hover:not(:disabled) {
+            background-color: #2563eb;
+        }
+        .loader {
+            border: 4px solid #f3f3f3;
+            border-top: 4px solid #3b82f6;
+            border-radius: 50%;
+            width: 20px;
+            height: 20px;
+            animation: spin 1s linear infinite;
+            margin-right: 10px;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body class="p-4 flex justify-center items-center min-h-screen">
+
+    <div id="gameContainer" class="game-container p-6 text-white text-center">
+        <h1 class="text-4xl font-bold mb-6 text-yellow-300">Tris Multiplayer</h1>
+        
+        <!-- Stato di Connessione -->
+        <div id="statusMessage" class="mb-4 p-3 rounded-lg bg-gray-600">Connessione in corso...</div>
+
+        <!-- Sezione Lobby -->
+        <div id="lobby" class="space-y-4">
+            <h2 class="text-2xl mb-4">Lobby di Gioco</h2>
+            <div id="activeRooms" class="max-h-40 overflow-y-auto p-3 bg-gray-700 rounded-lg">
+                <!-- Le stanze attive verranno inserite qui -->
+                <p class="text-gray-400">Nessuna stanza attiva trovata.</p>
+            </div>
+            <button id="btnCreateRoom" class="w-full py-3 rounded-lg btn-primary text-xl font-bold">
+                Crea Nuova Stanza
+            </button>
+            <p class="text-sm text-gray-400 mt-2">ID Utente (Condividilo con l'altro giocatore): <span id="userIdDisplay" class="font-mono text-yellow-300 break-all">In attesa...</span></p>
+        </div>
+
+        <!-- Sezione Gioco -->
+        <div id="gameArea" class="hidden">
+            <h2 id="roomTitle" class="text-3xl font-bold mb-4">Stanza: </h2>
+            <div class="grid grid-cols-2 gap-4 mb-6">
+                <div id="player1Info" class="p-3 rounded-lg"></div>
+                <div id="player2Info" class="p-3 rounded-lg"></div>
+            </div>
+
+            <div id="boardContainer" class="board-grid mb-6">
+                <!-- Le celle del Tris verranno generate qui -->
+            </div>
+
+            <div class="flex justify-center space-x-4">
+                <button id="btnLeaveRoom" class="py-2 px-4 rounded-lg bg-red-500 hover:bg-red-700 font-bold">
+                    Abbandona Stanza
+                </button>
+                <button id="btnNewGame" class="py-2 px-4 rounded-lg bg-yellow-500 hover:bg-yellow-700 font-bold hidden">
+                    Nuova Partita
+                </button>
+            </div>
+        </div>
+        
+    </div>
+
+    <!-- Moduli Firebase -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, getDoc, onSnapshot, collection, query, where, getDocs, updateDoc, deleteDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        
+        // setLogLevel('Debug'); // Decommenta per debug di Firebase
+
+        // Variabili globali fornite dall'ambiente Canvas
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+        
+        // Inizializzazione Firebase
+        const app = initializeApp(firebaseConfig);
+        const db = getFirestore(app);
+        const auth = getAuth(app);
+        
+        // Riferimenti DOM
+        const statusMessage = document.getElementById('statusMessage');
+        const userIdDisplay = document.getElementById('userIdDisplay');
+        const lobbyDiv = document.getElementById('lobby');
+        const gameAreaDiv = document.getElementById('gameArea');
+        const boardContainer = document.getElementById('boardContainer');
+        const btnCreateRoom = document.getElementById('btnCreateRoom');
+        const activeRoomsDiv = document.getElementById('activeRooms');
+        const btnLeaveRoom = document.getElementById('btnLeaveRoom');
+        const btnNewGame = document.getElementById('btnNewGame');
+        const roomTitle = document.getElementById('roomTitle');
+        const player1Info = document.getElementById('player1Info');
+        const player2Info = document.getElementById('player2Info');
+
+        // Stato del Gioco Locale
+        let currentUserId = null;
+        let currentRoomId = null;
+        const COLLECTION_PATH = `artifacts/${appId}/public/data/tictactoe_rooms`;
+        const PLAYER_SYMBOLS = ['X', 'O'];
+
+        // --- FUNZIONI UTILITY ---
+
+        /**
+         * Genera un ID stanza casuale.
+         * @returns {string} L'ID stanza.
+         */
+        function generateRoomId() {
+            return `stanza-${Math.random().toString(36).substring(2, 8)}`;
+        }
+
+        /**
+         * Aggiorna lo stato di visualizzazione dell'interfaccia utente.
+         * @param {string} view - 'lobby' o 'game'.
+         */
+        function switchView(view) {
+            if (view === 'lobby') {
+                lobbyDiv.classList.remove('hidden');
+                gameAreaDiv.classList.add('hidden');
+            } else if (view === 'game') {
+                lobbyDiv.classList.add('hidden');
+                gameAreaDiv.classList.remove('hidden');
+            }
+        }
+        
+        /**
+         * Scrive un messaggio di stato nell'interfaccia.
+         * @param {string} message - Messaggio da visualizzare.
+         * @param {string} colorClass - Classe Tailwind per il colore.
+         */
+        function setStatus(message, colorClass = 'bg-gray-600') {
+            statusMessage.textContent = message;
+            statusMessage.className = `mb-4 p-3 rounded-lg ${colorClass}`;
+        }
+
+        // --- FUNZIONI CORE DI FIREBASE ---
+
+        /**
+         * Esegue l'autenticazione.
+         */
+        async function authenticate() {
+            try {
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+            } catch (error) {
+                console.error("Errore di autenticazione Firebase:", error);
+            }
+        }
+
+        /**
+         * Crea una nuova stanza e unisce il giocatore 1.
+         */
+        async function createRoom() {
+            if (!currentUserId) return;
+            const roomId = generateRoomId();
+            const roomRef = doc(db, COLLECTION_PATH, roomId);
+
+            const newGame = {
+                roomId: roomId,
+                status: 'waiting',
+                players: [
+                    { id: currentUserId, symbol: PLAYER_SYMBOLS[0], displayName: `Player ${currentUserId.substring(0, 4)} (X)` }
+                ],
+                board: Array(9).fill(null),
+                currentPlayerId: currentUserId,
+                winner: null
+            };
+
+            try {
+                await setDoc(roomRef, newGame);
+                setStatus(`Stanza creata: ${roomId}. In attesa del giocatore 2...`, 'bg-yellow-600');
+                joinRoom(roomId);
+            } catch (e) {
+                setStatus(`Errore durante la creazione della stanza: ${e.message}`, 'bg-red-700');
+                console.error("Errore aggiungendo il documento:", e);
+            }
+        }
+
+        /**
+         * Unisce il giocatore alla stanza specificata.
+         * @param {string} roomId - L'ID della stanza da unire.
+         */
+        async function joinRoom(roomId) {
+            if (!currentUserId || currentRoomId) return;
+            
+            const roomRef = doc(db, COLLECTION_PATH, roomId);
+            const roomSnap = await getDoc(roomRef);
+
+            if (!roomSnap.exists()) {
+                setStatus('Stanza non trovata.', 'bg-red-700');
+                return;
+            }
+
+            const room = roomSnap.data();
+            
+            // Logica per unire il giocatore 2 se la stanza è in attesa
+            if (room.status === 'waiting' && room.players.length === 1 && room.players[0].id !== currentUserId) {
+                
+                const player2 = { id: currentUserId, symbol: PLAYER_SYMBOLS[1], displayName: `Player ${currentUserId.substring(0, 4)} (O)` };
+                const updatedPlayers = [...room.players, player2];
+
+                await updateDoc(roomRef, {
+                    players: updatedPlayers,
+                    status: 'playing',
+                    currentPlayerId: room.players[0].id // Inizia sempre X
+                });
+                
+                currentRoomId = roomId;
+                startListeningToRoom(roomId);
+                setStatus('Sei entrato! La partita è iniziata!', 'bg-green-600');
+            } else if (room.players.some(p => p.id === currentUserId)) {
+                // Riconnessione
+                currentRoomId = roomId;
+                startListeningToRoom(roomId);
+                setStatus('Riconnesso alla partita in corso.', 'bg-blue-600');
+            } else {
+                setStatus('Stanza piena o non disponibile.', 'bg-red-700');
+            }
+        }
+
+        /**
+         * Abbandona la stanza corrente e ne elimina lo stato se non ci sono altri giocatori.
+         */
+        async function leaveRoom() {
+            if (!currentRoomId) return;
+            
+            const roomRef = doc(db, COLLECTION_PATH, currentRoomId);
+            
+            try {
+                // Potrebbe non essere l'ultima versione, ma è sufficiente per l'azione
+                const roomSnap = await getDoc(roomRef);
+                if (roomSnap.exists()) {
+                    const room = roomSnap.data();
+                    const remainingPlayers = room.players.filter(p => p.id !== currentUserId);
+
+                    if (remainingPlayers.length === 0 || room.status === 'finished') {
+                        // Se sono l'ultimo giocatore o il gioco è finito, elimino la stanza
+                        await deleteDoc(roomRef);
+                        setStatus(`Stanza ${currentRoomId} chiusa.`, 'bg-gray-600');
+                    } else {
+                        // Se non sono l'ultimo, marco la stanza come "abbandonata" (semplificato)
+                        await updateDoc(roomRef, {
+                            status: 'abandoned',
+                            winner: remainingPlayers[0].displayName // Vince chi è rimasto
+                        });
+                        setStatus('Hai abbandonato la stanza. Il tuo avversario ha vinto.', 'bg-gray-600');
+                    }
+                }
+            } catch (e) {
+                console.error("Errore abbandonando la stanza:", e);
+                setStatus('Errore durante l\'abbandono della stanza.', 'bg-red-700');
+            } finally {
+                currentRoomId = null;
+                switchView('lobby');
+                listenToRooms(); // Ricomincia ad ascoltare la lobby
+            }
+        }
+        
+        /**
+         * Avvia l'ascolto in tempo reale per la stanza corrente.
+         * @param {string} roomId - L'ID della stanza da ascoltare.
+         */
+        function startListeningToRoom(roomId) {
+            const roomRef = doc(db, COLLECTION_PATH, roomId);
+
+            // Smette di ascoltare la lobby
+            if (typeof roomUnsubscribe === 'function') {
+                roomUnsubscribe();
+            }
+
+            // Avvia l'ascolto per la stanza specifica
+            onSnapshot(roomRef, (docSnap) => {
+                if (docSnap.exists()) {
+                    const room = docSnap.data();
+                    renderGame(room);
+                } else {
+                    // La stanza è stata eliminata (es. dall'altro giocatore)
+                    currentRoomId = null;
+                    setStatus('La partita è terminata. La stanza è stata chiusa.', 'bg-gray-600');
+                    switchView('lobby');
+                    listenToRooms();
+                }
+            }, (error) => {
+                console.error("Errore nell'ascolto della stanza:", error);
+                setStatus(`Errore di sincronizzazione: ${error.message}`, 'bg-red-700');
+            });
+
+            switchView('game');
+        }
+
+
+        // --- LOGICA DI GIOCO ---
+
+        /**
+         * Controlla se la mossa porta a una vittoria.
+         * @param {Array<string|null>} board - Lo stato della scacchiera.
+         * @param {string} symbol - Il simbolo del giocatore ('X' o 'O').
+         * @returns {Array<number>|null} Array degli indici vincenti o null.
+         */
+        function checkWin(board, symbol) {
+            const lines = [
+                [0, 1, 2], [3, 4, 5], [6, 7, 8], // Righe
+                [0, 3, 6], [1, 4, 7], [2, 5, 8], // Colonne
+                [0, 4, 8], [2, 4, 6]             // Diagonali
+            ];
+
+            for (let i = 0; i < lines.length; i++) {
+                const [a, b, c] = lines[i];
+                if (board[a] === symbol && board[b] === symbol && board[c] === symbol) {
+                    return lines[i];
+                }
+            }
+            return null;
+        }
+
+        /**
+         * Gestisce il click sulla cella e invia l'aggiornamento a Firestore.
+         * @param {number} index - L'indice della cella cliccata.
+         * @param {object} room - Lo stato corrente della stanza.
+         */
+        async function handleCellClick(index, room) {
+            if (room.status !== 'playing' || room.currentPlayerId !== currentUserId || room.board[index] !== null) {
+                // Non è il tuo turno o la cella è già occupata o il gioco è finito
+                return;
+            }
+
+            const roomRef = doc(db, COLLECTION_PATH, currentRoomId);
+            const player = room.players.find(p => p.id === currentUserId);
+            const symbol = player.symbol;
+            
+            const newBoard = [...room.board];
+            newBoard[index] = symbol;
+
+            const winningLine = checkWin(newBoard, symbol);
+            
+            let updateData = {
+                board: newBoard,
+                currentPlayerId: room.players.find(p => p.id !== currentUserId).id // Passa il turno all'avversario
+            };
+
+            if (winningLine) {
+                // Vittoria!
+                updateData.status = 'finished';
+                updateData.winner = player.displayName;
+                updateData.winningLine = winningLine;
+            } else if (newBoard.every(cell => cell !== null)) {
+                // Pareggio!
+                updateData.status = 'finished';
+                updateData.winner = 'Pareggio';
+            }
+
+            try {
+                await updateDoc(roomRef, updateData);
+            } catch (e) {
+                console.error("Errore durante l'aggiornamento della mossa:", e);
+                setStatus('Errore nell\'aggiornamento. Riprova.', 'bg-red-700');
+            }
+        }
+
+        // --- RENDERING DELL'INTERFACCIA UTENTE ---
+        
+        /**
+         * Genera/aggiorna la lista delle stanze disponibili nella lobby.
+         * @param {Array<object>} rooms - Lista delle stanze.
+         */
+        function renderLobbyRooms(rooms) {
+            activeRoomsDiv.innerHTML = '';
+            
+            if (rooms.length === 0) {
+                activeRoomsDiv.innerHTML = '<p class="text-gray-400">Nessuna stanza in attesa. Crea la prima!</p>';
+                return;
+            }
+
+            rooms.forEach(room => {
+                const roomDiv = document.createElement('div');
+                roomDiv.className = 'flex justify-between items-center p-2 my-2 bg-gray-800 rounded-lg';
+                roomDiv.innerHTML = `
+                    <span class="text-sm font-mono">${room.roomId} (${room.players[0].symbol})</span>
+                    <button data-room-id="${room.roomId}" class="btn-join text-sm py-1 px-3 rounded bg-green-500 hover:bg-green-700 font-bold">
+                        Unisciti
+                    </button>
+                `;
+                activeRoomsDiv.appendChild(roomDiv);
+            });
+
+            // Aggiunge i listener per i pulsanti Unisciti
+            activeRoomsDiv.querySelectorAll('.btn-join').forEach(button => {
+                button.addEventListener('click', (e) => joinRoom(e.target.dataset.roomId));
+            });
+        }
+        
+        let roomUnsubscribe;
+
+        /**
+         * Ascolta in tempo reale le stanze disponibili nella lobby.
+         */
+        function listenToRooms() {
+            const roomsQuery = query(
+                collection(db, COLLECTION_PATH),
+                where('status', '==', 'waiting') // Mostra solo le stanze in attesa di un secondo giocatore
+            );
+
+            // Sottoscrizione
+            roomUnsubscribe = onSnapshot(roomsQuery, (querySnapshot) => {
+                const rooms = [];
+                querySnapshot.forEach((doc) => {
+                    rooms.push(doc.data());
+                });
+                renderLobbyRooms(rooms);
+            }, (error) => {
+                console.error("Errore nell'ascolto delle stanze:", error);
+                setStatus('Errore nel caricamento delle stanze.', 'bg-red-700');
+            });
+        }
+
+
+        /**
+         * Disegna lo stato corrente della scacchiera e della partita.
+         * @param {object} room - Lo stato della stanza ricevuto da Firestore.
+         */
+        function renderGame(room) {
+            // 1. Aggiorna Titolo e Dettagli Giocatori
+            roomTitle.textContent = `Stanza: ${room.roomId}`;
+            const player1 = room.players.find(p => p.symbol === 'X');
+            const player2 = room.players.find(p => p.symbol === 'O');
+            const myPlayer = room.players.find(p => p.id === currentUserId);
+            const mySymbol = myPlayer ? myPlayer.symbol : '?';
+
+            player1Info.innerHTML = `
+                <p class="text-xl font-bold">Giocatore X: ${player1 ? player1.displayName : 'In attesa...'}</p>
+                ${room.status === 'playing' && room.currentPlayerId === player1?.id ? '<span class="text-sm text-yellow-300">È il tuo turno!</span>' : ''}
+            `;
+            if (room.currentPlayerId === player1?.id) player1Info.classList.add('player-turn'); else player1Info.classList.remove('player-turn');
+
+            player2Info.innerHTML = `
+                <p class="text-xl font-bold">Giocatore O: ${player2 ? player2.displayName : 'In attesa...'}</p>
+                ${room.status === 'playing' && room.currentPlayerId === player2?.id ? '<span class="text-sm text-yellow-300">È il tuo turno!</span>' : ''}
+            `;
+            if (room.currentPlayerId === player2?.id) player2Info.classList.add('player-turn'); else player2Info.classList.remove('player-turn');
+            
+            // 2. Aggiorna la Scacchiera
+            boardContainer.innerHTML = ''; // Pulisce la scacchiera
+            room.board.forEach((cellValue, index) => {
+                const cell = document.createElement('div');
+                cell.className = 'cell';
+                cell.dataset.index = index;
+                cell.textContent = cellValue || ''; // 'X', 'O', o vuoto
+                
+                if (cellValue) {
+                    cell.classList.add('occupied');
+                    if (cellValue === 'X') cell.style.color = '#ef4444'; // Rosso
+                    if (cellValue === 'O') cell.style.color = '#3b82f6'; // Blu
+                }
+
+                // Applica classe di vittoria se presente
+                if (room.winningLine && room.winningLine.includes(index)) {
+                    cell.classList.add('cell-win');
+                }
+                
+                // Gestisce il click solo se la partita è in corso ed è il tuo turno
+                if (room.status === 'playing' && room.currentPlayerId === currentUserId) {
+                    cell.addEventListener('click', () => handleCellClick(index, room));
+                }
+                
+                boardContainer.appendChild(cell);
+            });
+
+            // 3. Aggiorna lo Stato del Gioco
+            if (room.status === 'playing') {
+                const isMyTurn = room.currentPlayerId === currentUserId;
+                setStatus(isMyTurn ? `È il tuo turno (${mySymbol})!` : `Turno dell'avversario.`, isMyTurn ? 'bg-yellow-600' : 'bg-gray-600');
+                btnNewGame.classList.add('hidden');
+                btnLeaveRoom.classList.remove('hidden');
+            } else if (room.status === 'waiting') {
+                setStatus('In attesa di un altro giocatore...', 'bg-gray-600');
+                btnNewGame.classList.add('hidden');
+                btnLeaveRoom.classList.remove('hidden');
+            } else if (room.status === 'finished') {
+                if (room.winner === 'Pareggio') {
+                    setStatus('Partita Finita: PAREGGIO!', 'bg-gray-500');
+                } else if (room.winner) {
+                    const winMessage = room.winner.includes(currentUserId.substring(0, 4)) ? 
+                                       `HAI VINTO! 🏆 (${room.winner})` : 
+                                       `HAI PERSO! Il vincitore è ${room.winner}.`;
+                    setStatus(`Partita Finita: ${winMessage}`, room.winner.includes(currentUserId.substring(0, 4)) ? 'bg-green-700' : 'bg-red-700');
+                } else {
+                    setStatus('Partita Finita.', 'bg-gray-500');
+                }
+                
+                btnNewGame.classList.remove('hidden');
+                btnLeaveRoom.classList.add('hidden'); // Nasconde per forzare una Nuova Partita o lasciare la stanza dalla lobby
+                
+                // Funzione per ricreare la partita
+                btnNewGame.onclick = async () => {
+                    await updateDoc(doc(db, COLLECTION_PATH, currentRoomId), {
+                        board: Array(9).fill(null),
+                        status: 'playing',
+                        winner: null,
+                        winningLine: null,
+                        currentPlayerId: room.players.find(p => p.symbol === 'X').id // Inizia sempre X
+                    });
+                };
+            }
+        }
+
+        // --- INIZIALIZZAZIONE ---
+
+        onAuthStateChanged(auth, (user) => {
+            if (user) {
+                currentUserId = user.uid;
+                userIdDisplay.textContent = currentUserId;
+                setStatus('Connesso al server. Scegli o crea una stanza.', 'bg-green-600');
+                
+                btnCreateRoom.addEventListener('click', createRoom);
+                btnLeaveRoom.addEventListener('click', leaveRoom);
+                
+                // Inizia ad ascoltare la lobby
+                listenToRooms();
+            } else {
+                // Tenta l'autenticazione se l'utente non è autenticato
+                setStatus('Autenticazione in corso...', 'bg-blue-600');
+                authenticate();
+            }
+        });
+
+    </script>
+</body>
+</html>
